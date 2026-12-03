@@ -65,21 +65,28 @@ function piecesFor(log: StoredLog) {
   return pieces;
 }
 
-// Rule: 提示只标记每台设备某次采集的首条可见记录，不推断真实启动时间或断开状态。
-const reporting = computed(() => {
-  const seen = new Map<string, Set<string>>();
+// Rule: 按设备、采集跟踪可见页面；上报提示与页面分隔都不推断真实启动或导航时间。
+const boundaries = computed(() => {
+  const seen = new Map<string, Map<string, string>>();
   const starts = new Map<number, string>();
+  const pageEnds = new Set<number>();
+  let previous: StoredLog | undefined;
   for (const log of props.logs) {
     let sessions = seen.get(log.clientKey);
     if (!sessions) {
-      sessions = new Set();
+      sessions = new Map();
       seen.set(log.clientKey, sessions);
     }
-    if (sessions.has(log.sessionId)) continue;
-    starts.set(log.id, sessions.size === 0 ? "开始上报" : "重新开始上报");
-    sessions.add(log.sessionId);
+    const pageUrl = sessions.get(log.sessionId);
+    if (pageUrl === undefined) {
+      starts.set(log.id, sessions.size === 0 ? "开始上报" : "重新开始上报");
+    } else if (pageUrl !== log.pageUrl && previous) {
+      pageEnds.add(previous.id);
+    }
+    sessions.set(log.sessionId, log.pageUrl);
+    previous = log;
   }
-  return { starts, showDevice: seen.size > 1 };
+  return { starts, pageEnds, showDevice: seen.size > 1 };
 });
 
 // Rule: 只连接当前列表中同一设备、同次采集的请求记录。
@@ -174,15 +181,15 @@ onBeforeUnmount(() => {
     </svg>
     <template v-for="log in logs" :key="log.id">
       <div
-        v-if="reporting.starts.has(log.id)"
+        v-if="boundaries.starts.has(log.id)"
         class="reporting-marker"
         :data-reporting-log-id="log.id"
         role="separator"
-        :aria-label="`${reporting.showDevice ? clientLabel(log) + '，' : ''}${reporting.starts.get(log.id)}`"
+        :aria-label="`${boundaries.showDevice ? clientLabel(log) + '，' : ''}${boundaries.starts.get(log.id)}`"
         title="这是这次采集的首条可见记录，不代表设备实时在线状态或实际启动时间。"
       >
-        <span v-if="reporting.showDevice" class="reporting-device" :title="clientLabel(log)">{{ clientLabel(log) }}</span>
-        <span class="reporting-label">{{ reporting.starts.get(log.id) }}</span>
+        <span v-if="boundaries.showDevice" class="reporting-device" :title="clientLabel(log)">{{ clientLabel(log) }}</span>
+        <span class="reporting-label">{{ boundaries.starts.get(log.id) }}</span>
       </div>
       <button
         :data-log-id="log.id"
@@ -195,6 +202,7 @@ onBeforeUnmount(() => {
             selected: log.id === selectedId,
             related: isRelated(log),
             failed: failed(log),
+            'page-end': boundaries.pageEnds.has(log.id),
           },
         ]"
         @click="emit('select', log.id)"

@@ -98,6 +98,58 @@ it("多设备分别识别开始上报，空列表不制造状态提示", async (
   wrapper.unmount();
 });
 
+it("页面 URL 变化时分隔日志，筛选后边界跟随可见记录且不受接口 URL 影响", async () => {
+  const logs = [
+    httpLog(1, "request-a", "request"),
+    { ...httpLog(2, "request-b", "request"), args: [{ phase: "request", method: "GET", url: "/api/other" }] },
+    { ...httpLog(3, "request-c", "request"), pageUrl: "https://h5.test/detail" },
+    { ...httpLog(4, "request-c", "response"), pageUrl: "https://h5.test/detail" },
+    { ...httpLog(5, "request-d", "request"), pageUrl: "https://h5.test/detail?id=1" },
+    { ...httpLog(6, "request-e", "request"), pageUrl: "https://h5.test/detail?id=1#info" },
+  ];
+  const wrapper = mount(LogList, { props: { logs, selectedId: 4 } });
+  const pageEnds = () => wrapper.findAll(".log-row.page-end")
+    .map((row) => row.attributes("data-log-id"));
+
+  expect(pageEnds()).toEqual(["2", "4", "5"]);
+  expect(wrapper.find('[data-log-id="4"]').classes()).toContain("selected");
+  expect(wrapper.findAll(".log-row")).toHaveLength(logs.length);
+
+  await wrapper.setProps({ logs: [logs[0]!, logs[3]!, logs[5]!] });
+  expect(pageEnds()).toEqual(["1", "4"]);
+  await wrapper.setProps({ logs: logs.slice(4) });
+  expect(pageEnds()).toEqual(["5"]);
+  await wrapper.setProps({ logs: [] });
+  expect(pageEnds()).toEqual([]);
+  wrapper.unmount();
+});
+
+it("页面边界不跨设备或采集比较，首次上报只显示已有提示", () => {
+  const otherDevice = {
+    clientKey: "client-b", deviceId: "device-b", pageUrl: "https://h5.test/other",
+  };
+  const wrapper = mount(LogList, { props: {
+    logs: [
+      httpLog(1, "request-a", "request"),
+      { ...httpLog(2, "request-b", "request"), ...otherDevice },
+      httpLog(3, "request-c", "request"),
+      { ...httpLog(4, "request-d", "request"), sessionId: "session-b", pageUrl: "https://h5.test/detail" },
+      httpLog(5, "request-e", "request"),
+      { ...httpLog(6, "request-f", "request"), ...otherDevice },
+      { ...httpLog(7, "request-g", "request"), pageUrl: "https://h5.test/detail" },
+      { ...httpLog(8, "request-h", "request"), sessionId: "session-b", pageUrl: "https://h5.test/detail" },
+      { ...httpLog(9, "request-i", "request"), ...otherDevice, sessionId: "session-b", pageUrl: "https://h5.test/new" },
+    ],
+    selectedId: undefined,
+  } });
+
+  expect(wrapper.findAll(".log-row.page-end").map((row) => row.attributes("data-log-id")))
+    .toEqual(["6"]);
+  expect(wrapper.findAll(".reporting-marker").map((item) => item.attributes("data-reporting-log-id")))
+    .toEqual(["1", "2", "4", "9"]);
+  wrapper.unmount();
+});
+
 it("选中普通日志时不显示关联线", () => {
   const wrapper = mount(LogList, {
     props: {

@@ -6,6 +6,7 @@
   --faint: #5a6b82;
   --line: #d9e1eb;
   --line-soft: #e7ecf2;
+  --line-page: #a8b8cc;
   --paper: #f7f9fb;
   --surface: #ffffff;
   --canvas: #eef2f6;
@@ -314,6 +315,10 @@
   font-family: var(--mono);
   font-size: 14px;
   transition: background 90ms ease;
+}
+.log-row.page-end {
+  border-bottom-width: 2px;
+  border-bottom-color: var(--line-page);
 }
 .workspace .log-row:hover {
   background: var(--hover);
