@@ -14,7 +14,8 @@ const port = positiveNumber("PORT", 3000);
 if (port > 65535) throw new Error("PORT 超出端口范围");
 const host = process.env.HOST ?? "127.0.0.1";
 const { server, close } = createLogServer({
-  webRoot: fileURLToPath(new URL("../web/", import.meta.url)),
+  // 页面由后续构建生成，目录在运行时相对服务端产物解析。
+  webRoot: fileURLToPath(new URL(/* @vite-ignore */ "../web/", import.meta.url)),
   store: new LogStore({
     maxLogs: positiveNumber("MAX_LOGS", 8000),
     maxBytes: positiveNumber("MAX_MEMORY_MB", 16) * 1024 * 1024,

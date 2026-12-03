@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
 FROM node:24-alpine AS build
 WORKDIR /app
-COPY package.json package-lock.json tsconfig.json ./
+COPY package.json package-lock.json tsconfig.json .npmrc ./
 COPY packages/sdk/package.json packages/sdk/package.json
 COPY packages/app/package.json packages/app/package.json
 RUN npm ci
 COPY packages ./packages
-# Rule: 密钥只作为构建参数注入页面，运行镜像不保留该环境变量。
-ARG VITE_ACCESS_KEY
-RUN VITE_ACCESS_KEY="$VITE_ACCESS_KEY" npm run build
+# 前端弱门禁访问码会写入公开 JS，不是服务端机密；运行镜像不保留该环境变量。
+ARG PUBLIC_ACCESS_CODE
+RUN VITE_ACCESS_KEY="$PUBLIC_ACCESS_CODE" npm run build
 
 FROM node:24-alpine AS runtime
 WORKDIR /app

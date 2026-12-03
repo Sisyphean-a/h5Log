@@ -22,7 +22,7 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@vitejs/plugin-vue": "6.0.11",
-    "@vue/test-utils": "2.4.6",
+    "@vue/test-utils": "2.6.0",
     "axios": "1.21.1",
     "fake-indexeddb": "6.2.8",
     "jsdom": "31.0.0",
@@ -32,5 +32,14 @@
     "vite": "8.3.8",
     "vitest": "5.1.0",
     "vue": "3.5.45"
+  },
+  "overrides": {
+    "js-beautify": {
+      "editorconfig": "4.0.3",
+      "glob": "14.0.6"
+    }
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }

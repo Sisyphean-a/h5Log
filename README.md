@@ -90,7 +90,9 @@ npm run pack:sdk
 
 ### Docker Compose
 
-服务器需要 Docker、Docker Compose、运行中的 Docker 守护进程和同机 Nginx，不需要安装 Node.js。以下以 `/data/www/h5-log` 为项目目录；执行 Docker 命令的账号需要 Docker 权限。首次构建需要访问 Docker 镜像仓库和 npm。已有项目目录时跳过克隆，进入已有目录即可。
+服务器需要 Docker、Docker Compose、Docker Buildx 插件、运行中的 Docker 守护进程和同机 Nginx，不需要安装 Node.js。以下以 `/data/www/h5-log` 为项目目录；执行 Docker 命令的账号需要 Docker 权限。首次构建需要访问 Docker 镜像仓库和 npm。已有项目目录时跳过克隆，进入已有目录即可。
+
+先执行 `docker buildx version` 确认插件可用。若提示缺失，按[官方说明](https://docs.docker.com/engine/install/)安装；使用 Docker 官方 apt 仓库的 Debian/Ubuntu 可执行 `sudo apt-get update && sudo apt-get install docker-buildx-plugin`，其他发行版应使用对应的安装方式。这是宿主机组件，修改 Dockerfile 无法补齐。
 
 ```sh
 cd /data/www
