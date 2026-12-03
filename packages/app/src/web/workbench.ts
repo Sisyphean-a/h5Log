@@ -42,12 +42,20 @@ export interface WorkbenchState {
   serviceError: string;
 }
 
+export type WorkbenchView = Readonly<Omit<WorkbenchState, "filter" | "logs" | "clients" | "sessions">> & {
+  readonly filter: Readonly<FilterState>;
+  readonly logs: readonly StoredLog[];
+  readonly clients: readonly LogClient[];
+  readonly sessions: readonly LogSession[];
+};
+
 export interface StreamLike {
   close(): void;
   addEventListener(type: string, listener: (event: Event) => void): void;
 }
 
 export interface WorkbenchOptions {
+  initialFilter?: Partial<FilterState> | undefined;
   fetchImpl?: typeof fetch;
   openStream?: (url: string) => StreamLike;
   history?: LocalHistory | undefined;
@@ -73,7 +81,7 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
     logs: shallowRef<StoredLog[]>([]),
     clients: [],
     sessions: [],
-    filter: emptyFilter(),
+    filter: { ...emptyFilter(), ...options.initialFilter },
     total: 0,
     cursor: 0,
     clearAfter: 0,
@@ -119,6 +127,7 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
   let pageVisible = true;
   let backgroundLogs: StoredLog[] | undefined;
   let lifecycle: "active" | "suspended" | "disposed" = "active";
+  let startup: Promise<void> | undefined;
   let lifecycleVersion = 0;
   const matcher = computed(() => createLogMatcher(state.filter));
 
@@ -584,7 +593,7 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
     state.serverId = hello.serverId;
     history?.setServerId(hello.serverId);
     state.clients = hello.clients;
-    if (reconnect) reloadView();
+    if (reconnect) void reloadView();
   }
 
   function reloadView(): void {
@@ -796,11 +805,18 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
   }
 
   return {
-    state,
-    matches,
-    load,
+    // Rule: 只在类型层收紧快照，日志正文不添加深层只读代理。
+    state: state as WorkbenchView,
+    start(visible = true): Promise<void> {
+      if (lifecycle !== "active") return Promise.resolve();
+      if (!startup) {
+        setPageVisible(visible);
+        connect();
+        startup = load();
+      }
+      return startup;
+    },
     loadOlder,
-    loadLocal,
     latest,
     setFollowing,
     setPageVisible,
@@ -811,12 +827,7 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
     openDetail,
     closeDetail,
     setServiceVisible,
-    refreshSessions: refreshSessionsIndex,
     connect,
-    handleLogs,
-    handleClients,
-    handleHello,
-    notice,
     suspend(): void {
       if (lifecycle !== "active") return;
       lifecycle = "suspended";
@@ -826,7 +837,7 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
       if (lifecycle !== "suspended") return;
       lifecycle = "active";
       connect();
-      reloadView();
+      void reloadView();
       void readService();
     },
     dispose(): void {

@@ -13,6 +13,7 @@ import { createWorkbench } from "./workbench.js";
 import { createLogMatcher } from "../log-filter.js";
 import { parseLogRoute } from "../log-route.js";
 import { createLocalHistory } from "./history.js";
+import { createReadingPreferences } from "./reading-preferences.js";
 import { isAccessKey, readAccessKey } from "./access.js";
 import { clientLabel, relativeTime } from "./format.js";
 import { defaultLogCopy, logCopyActions, type LogCopyAction } from "./log-copy.js";
@@ -26,7 +27,12 @@ const history = createLocalHistory({
     toast.value = message;
   },
 });
-const workbench = createWorkbench({ history });
+const initialRoute = parseLogRoute(window.location.pathname);
+const workbench = createWorkbench({
+  history,
+  initialFilter: initialRoute ? { source: initialRoute.source, search: initialRoute.search.trim() } : undefined,
+});
+const preferences = createReadingPreferences({ history, onNotice: showToast });
 const state = workbench.state;
 watch(
   () => state.serverId,
@@ -38,14 +44,8 @@ watch(
   },
   { flush: "sync" },
 );
-const initialRoute = parseLogRoute(window.location.pathname);
-if (initialRoute) {
-  state.filter.source = initialRoute.source;
-  state.filter.search = initialRoute.search.trim();
-}
 const accessState = ref<"checking" | "locked" | "open">("checking");
 const accessNotice = ref("");
-let workbenchStarted = false;
 
 // Rule: 控件与工作区统一使用蓝色强调、冷灰背景，绿色只表示成功状态。
 const themeOverrides: GlobalThemeOverrides = {
@@ -115,16 +115,13 @@ const bodyEl = ref<HTMLElement>();
 const MIN_PANE_WIDTH = 320;
 const RESIZER_WIDTH = 12;
 const bodyWidth = ref(0);
-const preferredDetailWidth = ref<number>();
-const parsePageUrl = ref<boolean>();
 const resizing = ref(false);
 const maxDetailWidth = computed(() => Math.max(MIN_PANE_WIDTH, bodyWidth.value - MIN_PANE_WIDTH - RESIZER_WIDTH));
 const detailWidth = computed(() => Math.min(maxDetailWidth.value, Math.max(
   MIN_PANE_WIDTH,
-  preferredDetailWidth.value ?? Math.min(580, Math.max(360, bodyWidth.value * 0.34)),
+  preferences.state.detailWidth ?? Math.min(580, Math.max(360, bodyWidth.value * 0.34)),
 )));
 let resizeStart: { pointerId: number; x: number; width: number } | undefined;
-let layoutDisposed = false;
 const toast = ref("");
 const statusOpen = ref(false);
 const contextMenu = ref<{
@@ -390,73 +387,17 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-async function restoreDetailWidth(): Promise<void> {
-  if (!history) {
-    showToast("浏览器不支持 IndexedDB，详情宽度无法保存");
-    return;
-  }
-  try {
-    const width = await history.loadDetailWidth();
-    // Rule: 迟到的读取不能覆盖本次页面中已开始的手动调整。
-    if (!layoutDisposed && !resizeStart && preferredDetailWidth.value === undefined)
-      preferredDetailWidth.value = width;
-  } catch (error) {
-    if (!layoutDisposed)
-      showToast(`读取详情宽度失败：${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-async function saveDetailWidth(): Promise<void> {
-  const width = preferredDetailWidth.value;
-  if (width === undefined) return;
-  if (!history) {
-    showToast("浏览器不支持 IndexedDB，详情宽度无法保存");
-    return;
-  }
-  try {
-    await history.saveDetailWidth(width);
-  } catch (error) {
-    if (!layoutDisposed)
-      showToast(`保存详情宽度失败：${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-async function restorePageUrlParsing(): Promise<void> {
-  if (!history) return;
-  try {
-    const enabled = await history.loadPageUrlParsing();
-    // Rule: 读取期间点过开关时，以本页最后一次操作为准。
-    if (!layoutDisposed && parsePageUrl.value === undefined) parsePageUrl.value = enabled;
-  } catch (error) {
-    if (!layoutDisposed)
-      showToast(`读取页面 URL 设置失败：${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-async function setPageUrlParsing(enabled: boolean): Promise<void> {
-  parsePageUrl.value = enabled;
-  if (!history) {
-    showToast("浏览器不支持 IndexedDB，URL 解析设置仅在本次打开期间生效");
-    return;
-  }
-  try {
-    await history.savePageUrlParsing(enabled);
-  } catch (error) {
-    if (!layoutDisposed)
-      showToast(`保存页面 URL 设置失败：${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
 function finishResize(): void {
-  const adjusted = resizing.value && preferredDetailWidth.value !== undefined;
+  const adjusted = resizing.value && preferences.state.detailWidth !== undefined;
   stopResize();
   // Effect: 拖动结束才落盘，避免逐帧写 IndexedDB。
-  if (adjusted) void saveDetailWidth();
+  if (adjusted) void preferences.saveDetailWidth();
 }
 
 function stopResize(): void {
   resizeStart = undefined;
   resizing.value = false;
+  preferences.setResizing(false);
 }
 
 function updateBodyWidth(): void {
@@ -470,14 +411,15 @@ function startResize(event: PointerEvent): void {
   (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   resizeStart = { pointerId: event.pointerId, x: event.clientX, width: detailWidth.value };
   resizing.value = true;
+  preferences.setResizing(true);
   event.preventDefault();
 }
 
 function resizeDetail(event: PointerEvent): void {
   if (!resizeStart || resizeStart.pointerId !== event.pointerId) return;
-  preferredDetailWidth.value = Math.min(maxDetailWidth.value, Math.max(
+  preferences.setDetailWidth(Math.min(maxDetailWidth.value, Math.max(
     MIN_PANE_WIDTH, resizeStart.width + resizeStart.x - event.clientX,
-  ));
+  )));
 }
 
 function resizeWithKeyboard(event: KeyboardEvent): void {
@@ -488,8 +430,8 @@ function resizeWithKeyboard(event: KeyboardEvent): void {
   const width = event.key === "Home" ? MIN_PANE_WIDTH
     : event.key === "End" ? maxDetailWidth.value
       : detailWidth.value + (event.key === "ArrowLeft" ? step : -step);
-  preferredDetailWidth.value = Math.min(maxDetailWidth.value, Math.max(MIN_PANE_WIDTH, width));
-  void saveDetailWidth();
+  preferences.setDetailWidth(Math.min(maxDetailWidth.value, Math.max(MIN_PANE_WIDTH, width)));
+  void preferences.saveDetailWidth();
 }
 
 watch(() => state.detail, (detail) => {
@@ -516,13 +458,8 @@ function onVisibility(): void {
 }
 
 function startWorkbench(): void {
-  if (workbenchStarted) return;
-  workbenchStarted = true;
-  workbench.setPageVisible(document.visibilityState !== "hidden");
-  workbench.connect();
-  void workbench.load();
-  void restoreDetailWidth();
-  void restorePageUrlParsing();
+  void workbench.start(document.visibilityState !== "hidden");
+  void preferences.restore();
 }
 
 // Rule: 未解锁时不建立 SSE、不读取日志，避免日志在蒙版背后提前进入页面。
@@ -562,7 +499,7 @@ onMounted(() => {
   document.addEventListener("visibilitychange", onVisibility);
 });
 onBeforeUnmount(() => {
-  layoutDisposed = true;
+  preferences.dispose();
   stopResize();
   window.removeEventListener("resize", updateBodyWidth);
   document.removeEventListener("keydown", onKeydown, true);
@@ -805,8 +742,8 @@ onBeforeUnmount(() => {
             v-if="state.detail"
             id="log-detail"
             :detail="state.detail"
-            :parse-page-url="parsePageUrl ?? false"
-            @update:parse-page-url="setPageUrlParsing"
+            :parse-page-url="preferences.state.parsePageUrl ?? false"
+            @update:parse-page-url="preferences.setPageUrlParsing"
             @close="workbench.closeDetail()"
             @copy="copyText"
           />

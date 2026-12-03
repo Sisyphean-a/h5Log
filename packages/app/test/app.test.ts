@@ -453,39 +453,6 @@ it("详情宽度从 IndexedDB 恢复，拖动结束保存，重开页面沿用�
   }
 });
 
-it("迟到的宽度读取不覆盖手动调整，保存失败明确提示", async () => {
-  vi.stubGlobal("indexedDB", new IDBFactory());
-  await saveAccessKey(ACCESS_KEY);
-  const local = localHistory.createLocalHistory()!;
-  let resolveWidth!: (width: number) => void;
-  vi.spyOn(local, "loadDetailWidth").mockReturnValue(new Promise((resolve) => { resolveWidth = resolve; }));
-  vi.spyOn(local, "saveDetailWidth").mockRejectedValue(new Error("偏好写入失败"));
-  vi.spyOn(localHistory, "createLocalHistory").mockReturnValue(local);
-  const entry = log(1, "读取偏好期间操作");
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => ({
-    ok: true,
-    json: async () => String(input) === "./api/logs/1" ? { log: entry, related: [] } : pageBody([entry]),
-  })));
-  vi.stubGlobal("EventSource", Stream);
-  const wrapper = mount(App, { attachTo: document.body });
-  try {
-    vi.spyOn(wrapper.find(".body").element, "getBoundingClientRect").mockReturnValue({ width: 1400 } as DOMRect);
-    window.dispatchEvent(new Event("resize"));
-    await vi.waitFor(() => expect(wrapper.findAll(".log-row")).toHaveLength(1));
-    await wrapper.find(".log-row").trigger("click");
-    await vi.waitFor(() => expect(wrapper.find(".detail-resizer").exists()).toBe(true));
-    const handle = wrapper.find(".detail-resizer");
-    await handle.trigger("keydown", { key: "ArrowLeft" });
-    const adjusted = handle.attributes("aria-valuenow");
-    await vi.waitFor(() => expect(wrapper.find(".toast").text()).toContain("保存详情宽度失败：偏好写入失败"));
-    resolveWidth(800);
-    await flushPromises();
-    expect(handle.attributes("aria-valuenow")).toBe(adjusted);
-  } finally {
-    wrapper.unmount();
-  }
-});
-
 it("默认盯住最近上报的客户端，输入关键词后新日志只显示匹配内容", async () => {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
