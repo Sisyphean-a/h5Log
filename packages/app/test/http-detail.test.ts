@@ -161,7 +161,6 @@ it.each(["", "https://test.example/orders?&&", "https://test.example/orders#anch
   const item = { ...log("console", ["普通输出"]), deviceName: "", pageUrl };
   const wrapper = mount(LogDetailPanel, { props: { parsePageUrl: true, detail: { log: item, related: [] } } });
   expect(wrapper.find(".meta button").exists()).toBe(false);
-  expect(wrapper.findAll(".meta > dd")[1]!.text()).toBe("demo / test · device-a");
   expect(wrapper.findAll(".meta > dd").at(-1)!.text()).toBe(pageUrl || "—");
   wrapper.unmount();
 });
@@ -174,8 +173,6 @@ it("详情面板只拆分接口对象，保留附加输出与原始复制数据"
     expect(wrapper.findComponent(HttpDetail).exists()).toBe(true);
     expect(wrapper.get(".detail-title").text()).toContain("请求");
     expect(wrapper.get(".http-request-line").text()).toBe("POST/api/orders");
-    expect(wrapper.findAll(".meta > dt").map((item) => item.text())).toEqual(["接收时间", "应用设备", "页面"]);
-    expect(wrapper.findAll(".meta dd")[1]!.text()).toBe("demo / test · 测试设备");
     expect(wrapper.find('[data-http-section="args"]').text()).toContain("附加输出");
     await wrapper.find(".detail-actions button").trigger("click");
     expect(JSON.parse(wrapper.emitted("copy")![0]![0] as string)).toEqual({ log: item, related });

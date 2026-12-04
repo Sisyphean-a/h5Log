@@ -638,6 +638,62 @@ it("搜索慢网时保留命中行，快速替换关键词忽略旧响应，失�
   }
 });
 
+it("滚动离开底部暂停跟随，回到底部恢复并继续跟随新增日志", async () => {
+  const entries = Array.from({ length: 40 }, (_, index) => log(index + 1, `记录-${index + 1}`));
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => pageBody(entries) })));
+  vi.stubGlobal("EventSource", Stream);
+  const wrapper = mount(App, { attachTo: document.body });
+  try {
+    await vi.waitFor(() => expect(wrapper.find(".log-row").exists()).toBe(true));
+    await flushPromises();
+    const workspace = wrapper.get<HTMLElement>(".workspace");
+    const el = workspace.element;
+    const list = wrapper.get<HTMLElement>(".log-list").element;
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => Number.parseFloat(list.style.height) + 40 });
+    const follow = wrapper.get('[aria-label="跟随最新日志"]');
+    const stream = Stream.instances.at(-1)!;
+
+    el.scrollTop = el.scrollHeight - el.clientHeight;
+    await workspace.trigger("scroll");
+    expect(follow.attributes("aria-pressed")).toBe("true");
+    el.scrollTop -= 100;
+    await workspace.trigger("scroll");
+    expect(follow.attributes("aria-pressed")).toBe("false");
+    const pausedTop = el.scrollTop;
+    stream.emit("logs", { logs: [log(41, "暂停时仍接收")], clients: [client] });
+    await flushPromises();
+    expect(el.scrollTop).toBe(pausedTop);
+    expect(follow.attributes("aria-pressed")).toBe("false");
+    expect(wrapper.get(".log-row").attributes("aria-setsize")).toBe("41");
+
+    el.scrollTop = el.scrollHeight - el.clientHeight - 2;
+    await workspace.trigger("scroll");
+    expect(follow.attributes("aria-pressed")).toBe("false");
+    el.scrollTop = el.scrollHeight - el.clientHeight - 0.5;
+    await workspace.trigger("scroll");
+    await flushPromises();
+    expect(follow.attributes("aria-pressed")).toBe("true");
+    stream.emit("logs", { logs: [log(42, "恢复后继续跟随")], clients: [client] });
+    await flushPromises();
+    expect(el.scrollTop).toBe(el.scrollHeight);
+    await workspace.trigger("scroll");
+    expect(follow.attributes("aria-pressed")).toBe("true");
+    expect(wrapper.find('[data-log-id="42"]').exists()).toBe(true);
+
+    await follow.trigger("click");
+    stream.emit("logs", { logs: [log(43, "手动暂停")], clients: [client] });
+    await flushPromises();
+    expect(follow.attributes("aria-pressed")).toBe("false");
+    await follow.trigger("click");
+    await flushPromises();
+    expect(el.scrollTop).toBe(el.scrollHeight);
+    expect(wrapper.find('[data-log-id="43"]').exists()).toBe(true);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
 it("暂停只停止自动滚动，未满窗口时新日志继续显示", async () => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => pageBody([log(1, "原记录")]) })));
@@ -683,7 +739,6 @@ it("满窗口淘汰时保持阅读锚点，只在当前行将被移除时保护�
     Object.defineProperty(list, "offsetTop", { configurable: true, value: 40 });
     Object.defineProperty(workspace.querySelector(".list-head"), "offsetHeight", { configurable: true, value: 40 });
     Object.defineProperty(workspace, "scrollHeight", { configurable: true, get: () => Number.parseFloat(list.style.height) + 40 });
-    await wrapper.find(".toggle").trigger("click");
     workspace.scrollTop = 1000;
     await wrapper.find(".workspace").trigger("scroll");
     await flushPromises();
@@ -712,7 +767,8 @@ it("满窗口淘汰时保持阅读锚点，只在当前行将被移除时保护�
     stream.emit("logs", { logs: [log(2003, "后台继续接收")], clients: [client] });
     await flushPromises();
     expect(update.text()).toContain("2");
-    await update.trigger("click");
+    workspace.scrollTop = workspace.scrollHeight - workspace.clientHeight;
+    await wrapper.find(".workspace").trigger("scroll");
     await flushPromises();
     expect(wrapper.find('[data-log-id="2003"]').exists()).toBe(true);
     expect(wrapper.findAll(".log-row").length).toBeLessThan(40);

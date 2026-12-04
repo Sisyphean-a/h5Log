@@ -298,6 +298,14 @@ function toggleFollow(): void {
   workbench.setFollowing(!state.follow);
 }
 
+function onListScroll(): void {
+  const el = listEl.value;
+  if (!el || state.loading || state.localMode || visibleLogs.value.length === 0) return;
+  // Rule: scrollTop 可含小数，底部允许 1 像素的取整误差。
+  const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+  if (state.follow !== atBottom) workbench.setFollowing(atBottom);
+}
+
 function readScrollAnchor(): { id: number; offset: number } | undefined {
   const inset = listEl.value?.querySelector<HTMLElement>(".list-head")?.offsetHeight ?? 0;
   return logListRef.value?.getReadingAnchor(inset);
@@ -731,7 +739,7 @@ onBeforeUnmount(() => {
       >
         <div ref="bodyEl" class="body" :class="{ 'is-resizing': resizing }" :style="{ '--detail-width': `${detailWidth}px`, '--resizer-width': `${RESIZER_WIDTH}px` }">
           <div class="log-pane">
-            <main ref="listEl" class="workspace">
+            <main ref="listEl" class="workspace" @scroll.passive="onListScroll">
               <div v-if="visibleLogs.length > 0" class="list-head">
                 <span title="日志发生时间（设备时间）">发生时间</span><span>来源</span><span>内容</span>
               </div>

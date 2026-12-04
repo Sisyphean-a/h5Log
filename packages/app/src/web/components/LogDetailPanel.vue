@@ -70,10 +70,6 @@ function copyJson(): void {
 
     <div class="detail-body">
       <dl class="meta">
-        <dt>接收时间</dt>
-        <dd>{{ formatDateTime(log.receivedAt) }}</dd>
-        <dt>应用设备</dt>
-        <dd>{{ log.appId }} / {{ log.environment }} · {{ log.deviceName || log.deviceId }}</dd>
         <dt>
           <button
             v-if="pageQuery"
