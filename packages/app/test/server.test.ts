@@ -92,6 +92,13 @@ describe("日志服务的公开 HTTP/SSE 契约", () => {
     expect(sample.processCpu).toEqual({ current: null, peak: null });
     expect(sample.processMemory.current).toBeGreaterThan(0);
     expect(sample.processMemory.peak).toBe(sample.processMemory.current);
+    expect(sample.history).toEqual([{
+      sampledAt: sample.sampledAt,
+      hostCpu: sample.hostCpu.current,
+      hostMemory: sample.hostMemory.current,
+      processCpu: sample.processCpu.current,
+      processMemory: sample.processMemory.current,
+    }]);
     const health = await (await fetch(`${origin}/api/health`)).json();
     expect(health).toMatchObject({ status: "ok" });
     expect(health).not.toHaveProperty("resources");

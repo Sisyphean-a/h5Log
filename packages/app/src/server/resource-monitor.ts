@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { cpus, freemem, totalmem } from "node:os";
-import { RESOURCE_INTERVAL_MS, type ResourceMetric, type ResourceSnapshot } from "../service-status.js";
+import { RESOURCE_HISTORY_LIMIT, RESOURCE_HISTORY_MS, RESOURCE_INTERVAL_MS, type ResourceMetric, type ResourceSnapshot } from "../service-status.js";
 
 type CpuTimes = { total: number; idle: number };
 type Memory = { total: number; used: number };
@@ -47,6 +47,7 @@ export function createResourceMonitor() {
   const empty = { current: null, peak: null };
   let snapshot: ResourceSnapshot = {
     sampledAt: null,
+    history: [],
     hostCpu: empty,
     hostMemory: { ...empty, total: null },
     processCpu: empty,
@@ -66,12 +67,24 @@ export function createResourceMonitor() {
     const cpuPercent = previous
       ? (cpu.user + cpu.system - previous.cpu.user - previous.cpu.system) / (time - previous.time) / 10
       : null;
+    const sampledAt = Date.now();
+    const point = {
+      sampledAt,
+      hostCpu: hostCpuPercent(previous?.host ?? null, hostTimes),
+      hostMemory: memoryUsage?.used ?? null,
+      processCpu: cpuPercent,
+      processMemory: process.memoryUsage.rss(),
+    };
+    // Rule: 历史只保留最近十分钟且最多六十点；读取不采样，查看者共享同一份缓存。
+    const history = [...snapshot.history.filter((entry) => entry.sampledAt > sampledAt - RESOURCE_HISTORY_MS), point]
+      .slice(-RESOURCE_HISTORY_LIMIT);
     snapshot = {
-      sampledAt: Date.now(),
-      hostCpu: track(snapshot.hostCpu, hostCpuPercent(previous?.host ?? null, hostTimes)),
-      hostMemory: { ...track(snapshot.hostMemory, memoryUsage?.used ?? null), total: memoryUsage?.total ?? null },
-      processCpu: track(snapshot.processCpu, cpuPercent),
-      processMemory: track(snapshot.processMemory, process.memoryUsage.rss()),
+      sampledAt,
+      history,
+      hostCpu: track(snapshot.hostCpu, point.hostCpu),
+      hostMemory: { ...track(snapshot.hostMemory, point.hostMemory), total: memoryUsage?.total ?? null },
+      processCpu: track(snapshot.processCpu, point.processCpu),
+      processMemory: track(snapshot.processMemory, point.processMemory),
     };
     previous = { host: hostTimes, cpu, time };
     timer = setTimeout(() => void sample(), RESOURCE_INTERVAL_MS).unref();
