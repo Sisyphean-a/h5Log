@@ -7,6 +7,7 @@ import type {
   StoredLog,
 } from "@h5-log/sdk";
 import { randomUUID } from "node:crypto";
+import type { DeviceClient } from "../device-scope.js";
 import { createLogMatcher, LOG_WINDOW_SIZE, type LogFilter as EventFilter } from "../log-filter.js";
 
 export const RETENTION_HOURS = 12;
@@ -145,7 +146,7 @@ export class LogStore {
     }
   }
 
-  clients(): LogClient[] {
+  clients(): DeviceClient[] {
     this.prune();
     const models = new Map<string, Map<string, number>>();
     // Rule: 按设备首次出现顺序编号，同一设备跨应用复用编号，不随最近上报排序变化。
@@ -162,9 +163,12 @@ export class LogStore {
     return [...this.clientMap.values()]
       .map((client) => {
         const devices = models.get(client.deviceName);
-        return devices && devices.size > 1
-          ? { ...client, deviceName: `${client.deviceName}-${devices.get(client.deviceId)}` }
-          : client;
+        return {
+          ...client,
+          deviceModel: client.deviceName,
+          deviceName: devices && devices.size > 1
+            ? `${client.deviceName}-${devices.get(client.deviceId)}` : client.deviceName,
+        };
       })
       .sort((a, b) => b.lastSeen - a.lastSeen);
   }

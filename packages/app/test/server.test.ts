@@ -51,8 +51,8 @@ async function page(params = "") {
     await fetch(`${origin}/api/logs?${params}`)
   ).json()) as LogPage;
 }
-async function subscriber() {
-  const response = await fetch(`${origin}/api/stream`);
+async function subscriber(params = "") {
+  const response = await fetch(`${origin}/api/stream?${params}`);
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -76,6 +76,42 @@ async function subscriber() {
 }
 
 describe("日志服务的公开 HTTP/SSE 契约", () => {
+  it("型号范围贯穿分页与实时流，新设备号自动纳入且不跨应用环境或关联请求", async () => {
+    const model = "SM-A217F-1";
+    const request = { source: "http" as const, args: [{ phase: "request", requestId: "same", method: "GET", url: "/a" }] };
+    await post([
+      event({ ...request, deviceId: "old", deviceName: model }),
+      event({ deviceId: "other-app", appId: "18", deviceName: model }),
+      event({ deviceId: "other-env", environment: "dev", deviceName: model }),
+      event({ deviceId: "other-model", deviceName: "SM-A217F" }),
+      event({ ...request, deviceId: "new", deviceName: model }),
+    ]);
+    const scope = new URLSearchParams({ appId: "26", environment: "test", deviceModel: model });
+    const latest = await page(`${scope}&limit=1`);
+    expect(latest.total).toBe(2);
+    expect(latest.hasMore).toBe(true);
+    expect(latest.logs.map(log => log.deviceId)).toEqual(["new"]);
+    expect((await page(`${scope}&before=${latest.logs[0]!.id}`)).logs.map(log => log.deviceId)).toEqual(["old"]);
+    expect(latest.sessions).toHaveLength(2);
+    expect(app.store.clients().filter(client => client.deviceModel === model)).toHaveLength(4);
+    const detail = await (await fetch(`${origin}/api/logs/${latest.logs[0]!.id}`)).json();
+    expect(detail.related).toEqual([]);
+
+    const stream = await subscriber(scope.toString());
+    try {
+      await post([
+        event({ deviceId: "reopened", deviceName: model }),
+        event({ appId: "18", deviceName: model }),
+        event({ environment: "dev", deviceName: model }),
+      ]);
+      const batch = JSON.parse(await stream.next("logs"));
+      expect(batch.logs.map((log: LogEvent) => log.deviceId)).toEqual(["reopened"]);
+      expect((await page(scope.toString())).logs.map(log => log.deviceId)).toEqual(["old", "new", "reopened"]);
+    } finally {
+      await stream.close();
+    }
+  });
+
   it("工作台状态共享采样快照，健康检查不返回宿主机指标", async () => {
     const status = async () => {
       const result = await fetch(`${origin}/api/status`, { headers: { Origin: "https://h5.test" } });

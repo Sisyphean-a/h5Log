@@ -7,6 +7,7 @@ export interface LogFilter {
   appId?: string;
   environment?: string;
   clientKey?: string;
+  deviceModel?: string;
   sessionId?: string;
   level?: string;
   /** Rule: 逗号分隔的来源取并集，空值表示不限来源。 */
@@ -16,16 +17,17 @@ export interface LogFilter {
 
 /** Rule: 会话目录只受客户端范围约束，日志行再应用其他筛选；一次编译固定本次查询的条件。 */
 export function createLogMatcher(filter: LogFilter) {
-  const { appId, environment, clientKey, sessionId, level, source } = filter;
+  const { appId, environment, clientKey, deviceModel, sessionId, level, source } = filter;
   const search = filter.search?.trim();
   const searchQuery = search ? compileSearchQuery(search) : undefined;
   const sources = new Set(source ? source.split(",") : []);
 
-  function inScope(log: Pick<StoredLog, "appId" | "environment" | "clientKey">): boolean {
+  function inScope(log: Pick<StoredLog, "appId" | "environment" | "clientKey"> & { deviceName?: string }): boolean {
     return (
       (!appId || log.appId === appId) &&
       (!environment || log.environment === environment) &&
-      (!clientKey || log.clientKey === clientKey)
+      (!clientKey || log.clientKey === clientKey) &&
+      (!deviceModel || log.deviceName === deviceModel)
     );
   }
 

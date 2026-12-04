@@ -417,6 +417,11 @@ describe("工作台状态", () => {
     const count = openStream.mock.calls.length;
     workbench.setFilter({ search: "hello", level: "error", sessionId: "session-a" });
     expect(openStream).toHaveBeenCalledTimes(count);
+    workbench.setScope({ clientKey: "", deviceModel: "SM-A217F" });
+    const grouped = new URL(openStream.mock.calls.at(-1)![0], "http://localhost");
+    expect(grouped.searchParams.get("deviceModel")).toBe("SM-A217F");
+    expect(grouped.searchParams.has("clientKey")).toBe(false);
+    expect(workbench.state.filter.sessionId).toBe("");
   });
   it("子路径下列表、详情、状态和实时流都使用同一前缀", async () => {
     const fetchImpl = vi.fn(async (url: RequestInfo | URL) =>
@@ -515,14 +520,14 @@ describe("工作台状态", () => {
     expect(streams[1]!.close).toHaveBeenCalledOnce();
   });
 
-  it.each(["appId", "environment", "clientKey"] as const)(
+  it.each(["appId", "environment", "clientKey", "deviceModel"] as const)(
     "%s 范围在快照、两种实时状态和本地历史中一致，会话统计不受日志筛选影响",
     async (scope) => {
       const now = Date.now();
       const store = new LogStore({ now: () => now });
       const seed = store.add([{ ...log(1), args: ["订单"] }])[0]!;
       const filter: Partial<FilterState> = {
-        [scope]: seed[scope],
+        [scope]: scope === "deviceModel" ? seed.deviceName : seed[scope],
         sessionId: seed.sessionId,
         level: "info",
         source: "console",
@@ -533,7 +538,7 @@ describe("工作台状态", () => {
         ? { appId: "other-app" }
         : scope === "environment"
           ? { environment: "other-environment" }
-          : { deviceId: "other-device" };
+          : scope === "deviceModel" ? { deviceName: "other-model" } : { deviceId: "other-device" };
       let finish!: (value: Response) => void;
       const stream = new Stream();
       history = createLocalHistory()!;

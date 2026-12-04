@@ -3,11 +3,12 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
-import { NDropdown, NSelect } from "naive-ui";
+import { NDropdown, NSelect, NSwitch } from "naive-ui";
 import type { LogClient, LogPage, StoredLog } from "@h5-log/sdk";
 import App from "../src/web/App.vue";
 import { ACCESS_KEY, clearAccessKey, readAccessKey, saveAccessKey } from "../src/web/access.js";
 import * as localHistory from "../src/web/history.js";
+import { LogStore } from "../src/server/store.js";
 
 const client: LogClient = {
   key: "client-a",
@@ -124,6 +125,56 @@ it.each(["stream", "snapshot"])("%s 发现服务实例变化时刷新整页，�
     expect(reload).toHaveBeenCalledTimes(1);
   } finally {
     wrapper.unmount();
+  }
+});
+
+it("默认按型号查看完整日志，关闭后恢复独立设备且刷新保留关闭选择", async () => {
+  const scrollTo = HTMLElement.prototype.scrollTo;
+  HTMLElement.prototype.scrollTo = vi.fn();
+  let now = Date.now();
+  const store = new LogStore({ now: () => now++ });
+  for (const [id, deviceId, appId, environment] of [
+    [1, "old", "26", "test"], [2, "other-app", "18", "test"],
+    [3, "other-env", "26", "dev"], [4, "new", "26", "test"],
+  ] as const) store.add([{ ...log(id, `device-${deviceId}`), deviceId, appId, environment, deviceName: "SM-A217F" }]);
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const params = new URL(String(input), "http://localhost").searchParams;
+    return { ok: true, json: async () => store.page({
+      appId: params.get("appId") ?? "", environment: params.get("environment") ?? "",
+      deviceModel: params.get("deviceModel") ?? "", clientKey: params.get("clientKey") ?? "",
+    }) };
+  }));
+  vi.stubGlobal("EventSource", Stream);
+  let wrapper = mount(App, { attachTo: document.body });
+  try {
+    await vi.waitFor(() => expect(wrapper.findAll(".log-row")).toHaveLength(2));
+    expect(wrapper.findAll(".log-row").map(row => row.text()).join(" ")).toContain("device-old");
+    const select = wrapper.findComponent(NSelect);
+    await vi.waitFor(() => expect(select.props("options")).toHaveLength(3));
+    expect(wrapper.findAll(".log-row")).toHaveLength(2);
+    expect(select.text()).toContain("SM-A217F");
+    expect(select.text()).not.toContain("SM-A217F-2");
+    await select.find(".n-base-selection").trigger("click");
+    await flushPromises();
+    const toggle = wrapper.getComponent(NSwitch);
+    expect(toggle.props("value")).toBe(true);
+    toggle.vm.$emit("update:value", false);
+    await vi.waitFor(() => expect(wrapper.findAll(".log-row")).toHaveLength(1));
+    expect(select.props("options")).toHaveLength(4);
+    expect(localStorage.getItem("h5-log:merge-device-models")).toBe("false");
+    expect(wrapper.find(".log-row").text()).toContain("device-new");
+    toggle.vm.$emit("update:value", true);
+    await vi.waitFor(() => expect(wrapper.findAll(".log-row")).toHaveLength(2));
+    toggle.vm.$emit("update:value", false);
+    await vi.waitFor(() => expect(wrapper.findAll(".log-row")).toHaveLength(1));
+    wrapper.unmount();
+    wrapper = mount(App, { attachTo: document.body });
+    await vi.waitFor(() => expect(wrapper.findAll(".log-row")).toHaveLength(1));
+    expect(wrapper.findComponent(NSelect).props("options")).toHaveLength(4);
+  } finally {
+    wrapper.unmount();
+    if (scrollTo) HTMLElement.prototype.scrollTo = scrollTo;
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
   }
 });
 

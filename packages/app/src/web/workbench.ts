@@ -8,6 +8,7 @@ import type {
   StoredLog,
 } from "@h5-log/sdk";
 import { RESOURCE_INTERVAL_MS, type WorkbenchServiceStatus } from "../service-status.js";
+import type { DeviceClient } from "../device-scope.js";
 import type { LocalHistory } from "./history.js";
 import { requestIdOf } from "./format.js";
 import { createLogMatcher, LOG_WINDOW_SIZE, type LogFilter } from "../log-filter.js";
@@ -70,6 +71,7 @@ const emptyFilter = (): FilterState => ({
   appId: "",
   environment: "",
   clientKey: "",
+  deviceModel: "",
   sessionId: "",
   level: "",
   source: "",
@@ -263,8 +265,8 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
   }
 
   function retentionChangesSessions(update: ClientUpdate): boolean {
-    const expected = update.clients.reduce((total, client) =>
-      matcher.value.inScope({ appId: client.appId, environment: client.environment, clientKey: client.key })
+    const expected = update.clients.reduce((total, client: DeviceClient) =>
+      matcher.value.inScope({ appId: client.appId, environment: client.environment, clientKey: client.key, deviceName: client.deviceModel ?? "" })
         ? total + client.logCount : total, 0);
     return expected !== state.sessions.reduce((total, session) => total + session.logCount, 0);
   }
@@ -441,7 +443,7 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
 
   function streamQuery(): string {
     const params = new URLSearchParams();
-    for (const key of ["appId", "environment", "clientKey"] as const)
+    for (const key of ["appId", "environment", "clientKey", "deviceModel"] as const)
       if (state.filter[key]) params.set(key, state.filter[key]);
     return params.toString();
   }
@@ -458,7 +460,7 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
   }
 
   function setScope(patch: Partial<FilterState>): void {
-    setFilter({ ...patch, ...(patch.clientKey !== undefined ? { sessionId: "" } : {}) });
+    setFilter({ ...patch, ...(patch.clientKey !== undefined || patch.deviceModel !== undefined ? { sessionId: "" } : {}) });
   }
 
   function clearView(): void {

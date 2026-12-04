@@ -5,12 +5,14 @@ import {
   NDropdown,
   NInput,
   NSelect,
+  NSwitch,
   type GlobalThemeOverrides,
   type SelectRenderLabel,
 } from "naive-ui";
 import type { LogClient, StoredLog } from "@h5-log/sdk";
 import { createWorkbench } from "./workbench.js";
 import { createLogMatcher } from "../log-filter.js";
+import { deviceChoices, deviceScopeKey, type DeviceScope } from "../device-scope.js";
 import { parseLogRoute } from "../log-route.js";
 import { createLocalHistory } from "./history.js";
 import { createReadingPreferences } from "./reading-preferences.js";
@@ -134,27 +136,25 @@ const contextMenu = ref<{
   actions: LogCopyAction[];
 }>();
 const CLIENT_HIDE_KEY = "h5-log:hidden-clients-before";
+const MERGE_MODELS_KEY = "h5-log:merge-device-models";
 const hiddenBefore = ref(readHiddenBefore());
+const mergeModels = ref(readMergeModels());
+const choices = computed(() => deviceChoices(state.clients, mergeModels.value));
+const selectedScopeKey = computed(() => deviceScopeKey(state.filter));
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let autoSelected = false;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
 const clientOptions = computed(() =>
-  state.clients
-    .filter(
-      (client) =>
-        client.key === state.filter.clientKey ||
-        client.lastSeen >= hiddenBefore.value,
-    )
-    .map((client) => ({
-      label: `${clientLabel(client)} · ${relativeTime(client.lastSeen)}`,
-      value: client.key,
+  choices.value
+    .filter((choice) => choice.key === selectedScopeKey.value || choice.client.lastSeen >= hiddenBefore.value)
+    .map((choice) => ({
+      label: `${clientLabel(choice.client)} · ${relativeTime(choice.client.lastSeen)}`,
+      value: choice.key,
     })),
 );
-const canHideClients = computed(
-  () =>
-    !!state.filter.clientKey &&
-    state.clients.some((client) => client.key !== state.filter.clientKey),
+const canHideClients = computed(() =>
+  !!selectedScopeKey.value && choices.value.some((choice) => choice.key !== selectedScopeKey.value),
 );
 const levelOptions = [
   { label: "错误", value: "error" },
@@ -174,12 +174,12 @@ const sourceOptions = [
 ];
 
 const currentClient = computed<LogClient | undefined>(() =>
-  state.clients.find((client) => client.key === state.filter.clientKey),
+  choices.value.find((choice) => choice.key === selectedScopeKey.value)?.client,
 );
 const scopeTitle = computed(() =>
   currentClient.value
     ? clientLabel(currentClient.value)
-    : state.filter.clientKey
+    : selectedScopeKey.value
       ? "设备暂无记录"
       : "全部设备",
 );
@@ -200,11 +200,11 @@ const canOlder = computed(() =>
   !state.loading && state.logs.length > 0 && (state.serverHasMore || state.localHasMore),
 );
 const hasStaleScope = computed(
-  () => !!state.filter.clientKey && !currentClient.value,
+  () => !!selectedScopeKey.value && !currentClient.value,
 );
 const clientValue = computed<string | null>({
-  get: () => state.filter.clientKey || null,
-  set: (value) => workbench.setScope({ clientKey: value ?? "" }),
+  get: () => selectedScopeKey.value || null,
+  set: (value) => workbench.setScope(choices.value.find((choice) => choice.key === value)?.scope ?? emptyDeviceScope()),
 });
 const levelValue = computed<string | null>({
   get: () => state.filter.level || null,
@@ -214,6 +214,37 @@ const sourceValue = computed<string[]>({
   get: () => state.filter.source ? state.filter.source.split(",") : [],
   set: (value) => workbench.setFilter({ source: value.join(",") }),
 });
+
+function emptyDeviceScope(): DeviceScope {
+  return { appId: "", environment: "", clientKey: "", deviceModel: "" };
+}
+
+function readMergeModels(): boolean {
+  try {
+    return localStorage.getItem(MERGE_MODELS_KEY) !== "false";
+  } catch (error) {
+    void nextTick(() => showToast(`读取设备合并设置失败，默认开启且仅本次生效：${String(error)}`));
+    return true;
+  }
+}
+
+function setMergeModels(enabled: boolean): void {
+  const current = choices.value.find((choice) => choice.key === selectedScopeKey.value);
+  // Rule: 关闭合并时回到最近上报的成员；不改写日志中的真实客户端身份。
+  const members = new Set(current?.memberKeys);
+  const member = state.clients.filter((client) => members.has(client.key))
+    .sort((a, b) => b.lastSeen - a.lastSeen)[0];
+  mergeModels.value = enabled;
+  if (selectedScopeKey.value) {
+    const choice = choices.value.find((item) => member && item.memberKeys.includes(member.key));
+    workbench.setScope(choice?.scope ?? emptyDeviceScope());
+  }
+  try {
+    localStorage.setItem(MERGE_MODELS_KEY, String(enabled));
+  } catch (error) {
+    showToast(`保存设备合并设置失败，仅本次生效：${String(error)}`);
+  }
+}
 
 function readHiddenBefore(): number {
   try {
@@ -285,14 +316,13 @@ watch(
   { flush: "pre" },
 );
 
-// Rule: 常用形态是盯住一个设备，首次加载自动选中最近上报的客户端。
+// Rule: 首次加载聚焦最近上报的设备或型号组，后续新标识由型号范围自动接收。
 watch(
-  () => state.clients,
-  (clients) => {
-    if (autoSelected || state.filter.clientKey || clients.length === 0) return;
+  choices,
+  (items) => {
+    if (autoSelected || selectedScopeKey.value || items.length === 0) return;
     autoSelected = true;
-    const latest = [...clients].sort((a, b) => b.lastSeen - a.lastSeen)[0]!;
-    workbench.setScope({ clientKey: latest.key });
+    workbench.setScope(items[0]!.scope);
   },
   { immediate: true },
 );
@@ -561,7 +591,14 @@ onBeforeUnmount(() => {
               placeholder="选择设备"
               :options="clientOptions"
               :fallback-option="false"
-            />
+            >
+              <template #action>
+                <div class="device-merge-option">
+                  <div><span id="merge-models-label">按型号合并查看</span><small id="merge-models-hint">同一应用、同一环境内合并</small></div>
+                  <NSwitch size="small" :value="mergeModels" aria-labelledby="merge-models-label" aria-describedby="merge-models-hint" @update:value="setMergeModels" />
+                </div>
+              </template>
+            </NSelect>
             <button
               v-if="hiddenBefore || canHideClients"
               type="button"
@@ -817,3 +854,9 @@ onBeforeUnmount(() => {
     </div>
   </NConfigProvider>
 </template>
+
+<style scoped>
+.device-merge-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 12px; color: var(--muted); }
+.device-merge-option span { font-size: 13px; }
+.device-merge-option small { display: block; margin-top: 2px; font-size: 11px; }
+</style>

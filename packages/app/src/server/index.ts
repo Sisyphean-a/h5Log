@@ -158,6 +158,7 @@ function parseFilter(params: URLSearchParams): LogFilter {
     "appId",
     "environment",
     "clientKey",
+    "deviceModel",
     "sessionId",
     "level",
     "source",
