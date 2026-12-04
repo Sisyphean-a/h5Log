@@ -590,36 +590,88 @@ it("搜索慢网时保留命中行，快速替换关键词忽略旧响应，失�
   }
 });
 
-it("达到 2000 行上限后仍跟随最新日志，暂停时保留原行与滚动位置", async () => {
+it("暂停只停止自动滚动，未满窗口时新日志继续显示", async () => {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => pageBody([log(1, "原记录")]) })));
+  vi.stubGlobal("EventSource", Stream);
+  const wrapper = mount(App, { attachTo: document.body });
+  try {
+    await vi.waitFor(() => expect(wrapper.findAll(".log-row")).toHaveLength(1));
+    await wrapper.find(".toggle").trigger("click");
+    const workspace = wrapper.find<HTMLElement>(".workspace").element;
+    workspace.scrollTop = 20;
+    Stream.instances.at(-1)!.emit("logs", { logs: [log(2, "暂停期间的新记录")], clients: [client] });
+    await flushPromises();
+    expect(wrapper.findAll(".log-row")).toHaveLength(2);
+    expect(workspace.scrollTop).toBe(20);
+    expect(wrapper.find('[aria-label="查看最新日志并恢复跟随"]').exists()).toBe(false);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it("满窗口淘汰时保持阅读锚点，只在当前行将被移除时保护并提示新增日志", async () => {
   const entries = Array.from({ length: 2000 }, (_, index) => log(index + 1, `记录-${index + 1}`));
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => pageBody(entries) })));
   vi.stubGlobal("EventSource", Stream);
   const wrapper = mount(App, { attachTo: document.body });
   try {
-    await vi.waitFor(() => expect(wrapper.findAll(".log-row")).toHaveLength(2000));
+    await vi.waitFor(() => expect(wrapper.get(".log-row").attributes("aria-setsize")).toBe("2000"));
     await flushPromises();
     const workspace = wrapper.find<HTMLElement>(".workspace").element;
-    let height = 1000;
-    Object.defineProperty(workspace, "scrollHeight", { configurable: true, get: () => height });
-    workspace.scrollTop = height;
-    height = 1100;
-    Stream.instances.at(-1)!.emit("logs", { logs: [log(2001, "最新记录")], clients: [client] });
-    await flushPromises();
-    expect(wrapper.findAll(".log-row")).toHaveLength(2000);
-    expect(workspace.scrollTop).toBe(height);
+    const list = wrapper.get<HTMLElement>(".log-list").element;
+    const rect = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 800, width: 800, x: 0, y: top, toJSON() {} });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === workspace) return rect(0, 400);
+      if (this.matches(".log-row")) {
+        const entry = this.parentElement!;
+        const marker = entry.querySelector(".reporting-marker") ? 28.5 : 0;
+        return rect(40 + Number.parseFloat(entry.style.top) + marker - workspace.scrollTop, 40);
+      }
+      return rect(0, 0);
+    });
+    Object.defineProperty(workspace, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(list, "offsetTop", { configurable: true, value: 40 });
+    Object.defineProperty(workspace.querySelector(".list-head"), "offsetHeight", { configurable: true, value: 40 });
+    Object.defineProperty(workspace, "scrollHeight", { configurable: true, get: () => Number.parseFloat(list.style.height) + 40 });
     await wrapper.find(".toggle").trigger("click");
+    workspace.scrollTop = 1000;
+    await wrapper.find(".workspace").trigger("scroll");
+    await flushPromises();
+    const anchor = wrapper.get('[data-log-id="25"]').element;
+    const anchorTop = anchor.getBoundingClientRect().top;
+    const stream = Stream.instances.at(-1)!;
+    stream.emit("logs", { logs: [log(2001, "可正常追加")], clients: [client] });
+    await flushPromises();
+    expect(wrapper.findAll(".log-row").length).toBeLessThan(40);
+    expect(wrapper.get(".log-row").attributes("aria-setsize")).toBe("2000");
+    expect(anchor.getBoundingClientRect().top).toBe(anchorTop);
+    expect(workspace.scrollTop).toBe(960);
+    expect(wrapper.find('[aria-label="查看最新日志并恢复跟随"]').exists()).toBe(false);
+
+    workspace.scrollTop = 0;
+    await wrapper.find(".workspace").trigger("scroll");
+    await flushPromises();
     const first = wrapper.get(".log-row").element;
-    height = 1200;
-    Stream.instances.at(-1)!.emit("logs", { logs: [log(2002, "暂停期间记录")], clients: [client] });
+    stream.emit("logs", { logs: [log(2002, "需保护当前阅读行")], clients: [client] });
     await flushPromises();
     expect(wrapper.get(".log-row").element).toBe(first);
     expect(wrapper.find('[data-log-id="2002"]').exists()).toBe(false);
-    expect(workspace.scrollTop).toBe(1100);
-    await wrapper.find(".toggle").trigger("click");
+    expect(workspace.scrollTop).toBe(0);
+    const update = wrapper.get('[aria-label="查看最新日志并恢复跟随"]');
+    expect(update.text()).toContain("1");
+    stream.emit("logs", { logs: [log(2003, "后台继续接收")], clients: [client] });
     await flushPromises();
-    expect(wrapper.find('[data-log-id="2002"]').exists()).toBe(true);
-    expect(workspace.scrollTop).toBe(height);
+    expect(update.text()).toContain("2");
+    await update.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-log-id="2003"]').exists()).toBe(true);
+    expect(wrapper.findAll(".log-row").length).toBeLessThan(40);
+    expect(wrapper.get(".log-row").attributes("aria-setsize")).toBe("2000");
+    expect(wrapper.find(".toggle").attributes("aria-pressed")).toBe("true");
+    expect(workspace.scrollTop).toBe(workspace.scrollHeight);
+    expect(wrapper.find('[aria-label="查看最新日志并恢复跟随"]').exists()).toBe(false);
   } finally {
     wrapper.unmount();
   }

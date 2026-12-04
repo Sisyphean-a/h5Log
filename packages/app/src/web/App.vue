@@ -30,6 +30,7 @@ const history = createLocalHistory({
 const initialRoute = parseLogRoute(window.location.pathname);
 const workbench = createWorkbench({
   history,
+  getReadingAnchor: () => readScrollAnchor()?.id,
   initialFilter: initialRoute ? { source: initialRoute.source, search: initialRoute.search.trim() } : undefined,
 });
 const preferences = createReadingPreferences({ history, onNotice: showToast });
@@ -111,6 +112,7 @@ const themeOverrides: GlobalThemeOverrides = {
 const searchInput = ref(state.filter.search);
 const searchRef = ref<{ focus: () => void } | null>(null);
 const listEl = ref<HTMLElement>();
+const logListRef = ref<InstanceType<typeof LogList>>();
 const bodyEl = ref<HTMLElement>();
 const MIN_PANE_WIDTH = 320;
 const RESIZER_WIDTH = 12;
@@ -265,6 +267,24 @@ function toggleFollow(): void {
   workbench.setFollowing(!state.follow);
 }
 
+function readScrollAnchor(): { id: number; offset: number } | undefined {
+  const inset = listEl.value?.querySelector<HTMLElement>(".list-head")?.offsetHeight ?? 0;
+  return logListRef.value?.getReadingAnchor(inset);
+}
+
+watch(
+  () => state.logs,
+  async () => {
+    if (state.follow || state.localMode) return;
+    const list = listEl.value;
+    const anchor = readScrollAnchor();
+    await nextTick();
+    if (!list || !anchor || state.follow || state.localMode || listEl.value !== list) return;
+    logListRef.value?.restoreReadingAnchor(anchor);
+  },
+  { flush: "pre" },
+);
+
 // Rule: 常用形态是盯住一个设备，首次加载自动选中最近上报的客户端。
 watch(
   () => state.clients,
@@ -284,6 +304,7 @@ watch(
     if (!state.follow || state.localMode) return;
     const el = listEl.value;
     if (el) el.scrollTop = el.scrollHeight;
+    logListRef.value?.syncViewport();
   },
   { flush: "post" },
 );
@@ -672,51 +693,65 @@ onBeforeUnmount(() => {
         :aria-hidden="accessState !== 'open'"
       >
         <div ref="bodyEl" class="body" :class="{ 'is-resizing': resizing }" :style="{ '--detail-width': `${detailWidth}px`, '--resizer-width': `${RESIZER_WIDTH}px` }">
-          <main ref="listEl" class="workspace">
-            <div v-if="visibleLogs.length > 0" class="list-head">
-              <span title="日志发生时间（设备时间）">发生时间</span><span>来源</span><span>内容</span>
+          <div class="log-pane">
+            <main ref="listEl" class="workspace">
+              <div v-if="visibleLogs.length > 0" class="list-head">
+                <span title="日志发生时间（设备时间）">发生时间</span><span>来源</span><span>内容</span>
+              </div>
+              <div v-if="visibleLogs.length === 0" class="empty">
+                <p class="empty-title">
+                  {{
+                    state.loading
+                      ? "正在读取日志…"
+                      : viewCleared
+                        ? "视图已清空"
+                        : state.total > 0 ? "当前页没有日志" : "当前范围没有日志"
+                  }}
+                </p>
+                <p v-if="!state.loading" class="hint">
+                  <template v-if="viewCleared">
+                    服务器日志仍在；新日志会继续显示。
+                    <button
+                      type="button"
+                      class="empty-action"
+                      @click="workbench.resetView()"
+                    >
+                      恢复视图
+                    </button>
+                  </template>
+                  <template v-else-if="state.total > 0">
+                    最新日志仍可查看。
+                    <button type="button" class="empty-action" @click="workbench.latest()">查看最新日志</button>
+                  </template>
+                  <template v-else>
+                    在手机上操作，或打开
+                    <a class="link" href="./demo.html" target="_blank" rel="noopener">接入演示</a>
+                    发一条测试日志。
+                  </template>
+                </p>
+              </div>
+              <LogList
+                v-else
+                ref="logListRef"
+                :scroll-element="listEl"
+                :logs="visibleLogs"
+                :selected-id="state.selectedId"
+                :query="searchInput"
+                @select="openDetail"
+                @contextmenu="openContextMenu"
+              />
+            </main>
+            <div v-if="state.readingProtected" class="reading-update" role="status">
+              <button
+                type="button"
+                aria-label="查看最新日志并恢复跟随"
+                title="当前阅读内容已保留，后台仍继续接收日志"
+                @click="workbench.setFollowing(true)"
+              >
+                {{ state.pendingLogs > 0 ? `新增 ${state.pendingLogs} 条` : '当前阅读内容已保留' }} · 查看最新
+              </button>
             </div>
-            <div v-if="visibleLogs.length === 0" class="empty">
-              <p class="empty-title">
-                {{
-                  state.loading
-                    ? "正在读取日志…"
-                    : viewCleared
-                      ? "视图已清空"
-                      : state.total > 0 ? "当前页没有日志" : "当前范围没有日志"
-                }}
-              </p>
-              <p v-if="!state.loading" class="hint">
-                <template v-if="viewCleared">
-                  服务器日志仍在；新日志会继续显示。
-                  <button
-                    type="button"
-                    class="empty-action"
-                    @click="workbench.resetView()"
-                  >
-                    恢复视图
-                  </button>
-                </template>
-                <template v-else-if="state.total > 0">
-                  最新日志仍可查看。
-                  <button type="button" class="empty-action" @click="workbench.latest()">查看最新日志</button>
-                </template>
-                <template v-else>
-                  在手机上操作，或打开
-                  <a class="link" href="./demo.html" target="_blank" rel="noopener">接入演示</a>
-                  发一条测试日志。
-                </template>
-              </p>
-            </div>
-            <LogList
-              v-else
-              :logs="visibleLogs"
-              :selected-id="state.selectedId"
-              :query="searchInput"
-              @select="openDetail"
-              @contextmenu="openContextMenu"
-            />
-          </main>
+          </div>
 
           <div
             v-if="state.detail"

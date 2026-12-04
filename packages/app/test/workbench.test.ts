@@ -141,7 +141,24 @@ describe("工作台状态", () => {
     expect(workbench.state.filter.clientKey).toBe("client-b");
   });
 
-  it("暂停跟随固定选中行与前台窗口，隐藏时立即采用限长实时窗口", async () => {
+  it("暂停时继续追加日志，淘汰不影响阅读锚点时仍更新限长窗口", async () => {
+    const initial = Array.from({ length: 1999 }, (_, index) => log(index + 1));
+    const fetchImpl = vi.fn().mockResolvedValue(response(page(initial, 1999)));
+    workbench = createTestWorkbench({ fetchImpl, getReadingAnchor: () => 1000 });
+    await workbench.latest();
+    workbench.setFollowing(false);
+    stream.emit("logs", { logs: [log(2000)], clients: [client] });
+    expect(workbench.state.logs.at(-1)?.id).toBe(2000);
+    expect(workbench.state.readingProtected).toBe(false);
+    stream.emit("logs", { logs: [log(2001), log(2002)], clients: [client] });
+    expect(workbench.state.logs).toHaveLength(2000);
+    expect(workbench.state.logs[0]?.id).toBe(3);
+    expect(workbench.state.logs.at(-1)?.id).toBe(2002);
+    expect(workbench.state.readingProtected).toBe(false);
+    expect(workbench.state.pendingLogs).toBe(0);
+  });
+
+  it("淘汰选中行时保护阅读窗口，后台继续限长接收且隐藏时释放", async () => {
     const initial = Array.from({ length: 2000 }, (_, index) => log(index + 1));
     const fetchImpl = vi.fn().mockResolvedValueOnce(response(page(initial, 2000)))
       .mockResolvedValueOnce(response({ log: initial[0], related: [] }));
@@ -154,16 +171,43 @@ describe("工作台状态", () => {
     expect(workbench.state.logs).toBe(displayed);
     expect(workbench.state.detail?.log.id).toBe(1);
     expect(workbench.state.cursor).toBe(2002);
+    expect(workbench.state.readingProtected).toBe(true);
+    expect(workbench.state.pendingLogs).toBe(2);
+    stream.emit("logs", { logs: [log(2002)], clients: [client] });
+    expect(workbench.state.pendingLogs).toBe(2);
     workbench.setPageVisible(false);
+    expect(workbench.state.readingProtected).toBe(false);
+    expect(workbench.state.pendingLogs).toBe(0);
     expect(workbench.state.logs.map(({ id }) => id)).toEqual(Array.from({ length: 2000 }, (_, index) => index + 3));
     stream.emit("logs", { logs: [log(2003)], clients: [client] });
     expect(workbench.state.logs[0]?.id).toBe(4);
     workbench.setPageVisible(true);
     stream.emit("logs", { logs: [log(2004)], clients: [client] });
-    expect(workbench.state.logs.at(-1)?.id).toBe(2003);
+    expect(workbench.state.logs.at(-1)?.id).toBe(2004);
     workbench.setFollowing(true);
     expect(workbench.state.logs.at(-1)?.id).toBe(2004);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("保护期间新增计数不受后台窗口淘汰影响，恢复后仍只显示限长窗口", async () => {
+    const initial = Array.from({ length: 2000 }, (_, index) => log(index + 1));
+    workbench = createTestWorkbench({
+      fetchImpl: vi.fn().mockResolvedValue(response(page(initial, 2000))),
+      getReadingAnchor: () => 1,
+    });
+    await workbench.latest();
+    workbench.setFollowing(false);
+    for (let first = 2001; first <= 4050; first += 50)
+      stream.emit("logs", { logs: Array.from({ length: 50 }, (_, index) => log(first + index)), clients: [client] });
+    stream.emit("logs", { logs: [log(4050)], clients: [client] });
+    expect(workbench.state.pendingLogs).toBe(2050);
+    expect(workbench.state.logs[0]?.id).toBe(1);
+    workbench.setFollowing(true);
+    expect(workbench.state.logs).toHaveLength(2000);
+    expect(workbench.state.logs[0]?.id).toBe(2051);
+    expect(workbench.state.logs.at(-1)?.id).toBe(4050);
+    expect(workbench.state.pendingLogs).toBe(0);
+    expect(workbench.state.readingProtected).toBe(false);
   });
 
   it("暂停时后台淘汰和补读不移动前台窗口，手动读取最新仍可切页", async () => {
@@ -171,7 +215,7 @@ describe("工作台状态", () => {
     const latest = [log(2), log(3)];
     const fetchImpl = vi.fn().mockResolvedValueOnce(response(page(initial, 2)))
       .mockResolvedValue(response(page(latest, 3, { sessions: [session({ logCount: 2 })] })));
-    workbench = createTestWorkbench({ fetchImpl });
+    workbench = createTestWorkbench({ fetchImpl, getReadingAnchor: () => 1 });
     await workbench.latest();
     const displayed = workbench.state.logs;
     workbench.setFollowing(false);
@@ -179,9 +223,13 @@ describe("工作台状态", () => {
     await vi.waitFor(() => expect(workbench!.state.loading).toBe(false));
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(workbench.state.logs).toBe(displayed);
+    expect(workbench.state.readingProtected).toBe(true);
+    expect(workbench.state.pendingLogs).toBe(1);
     await workbench.latest();
     expect(workbench.state.logs.map(({ id }) => id)).toEqual([2, 3]);
     expect(workbench.state.follow).toBe(false);
+    expect(workbench.state.readingProtected).toBe(false);
+    expect(workbench.state.pendingLogs).toBe(0);
   });
 
   it("无关的全局淘汰不触发当前设备的列表或索引查询", async () => {

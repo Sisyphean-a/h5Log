@@ -34,6 +34,8 @@ export interface WorkbenchState {
   error: string;
   notice: string;
   follow: boolean;
+  readingProtected: boolean;
+  pendingLogs: number;
   connection: Connection;
   streamReady: boolean;
   selectedId: number | undefined;
@@ -58,6 +60,8 @@ export interface WorkbenchOptions {
   initialFilter?: Partial<FilterState> | undefined;
   fetchImpl?: typeof fetch;
   openStream?: (url: string) => StreamLike;
+  /** 当前首个可见日志的 id；没有可见行时返回 undefined。 */
+  getReadingAnchor?: () => number | undefined;
   history?: LocalHistory | undefined;
   onNotice?: (message: string, error?: boolean) => void;
 }
@@ -95,6 +99,8 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
     error: "",
     notice: "",
     follow: true,
+    readingProtected: false,
+    pendingLogs: 0,
     connection: "connecting",
     streamReady: false,
     selectedId: undefined,
@@ -131,16 +137,25 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
   let lifecycleVersion = 0;
   const matcher = computed(() => createLogMatcher(state.filter));
 
-  function keepReadingWindow(): boolean {
-    return pageVisible && !state.follow && !state.localMode && state.logs.length > 0;
-  }
-
-  function updateWindow(logs: StoredLog[], automatic = false): void {
-    // Rule: 暂停只固定前台的阅读快照，实时窗口仍限长并继续接受淘汰。
-    if (automatic && keepReadingWindow()) {
+  function updateWindow(logs: StoredLog[], automatic = false, added?: number): void {
+    const paused = automatic && pageVisible && !state.follow && !state.localMode && state.logs.length > 0;
+    let protect = paused && backgroundLogs !== undefined;
+    if (paused && !protect) {
+      const retained = new Set(logs.map((log) => log.id));
+      const readingIds = [options.getReadingAnchor?.(), state.selectedId];
+      protect = readingIds.some((id) => id !== undefined &&
+        !retained.has(id) && state.logs.some((log) => log.id === id));
+    }
+    // Rule: 暂停仍追加；只有淘汰威胁阅读锚点或选中行时才固定前台快照。
+    if (protect) {
+      const previousLast = (backgroundLogs ?? state.logs).at(-1)?.id ?? 0;
+      state.pendingLogs += added ?? logs.filter((log) => log.id > previousLast).length;
       backgroundLogs = logs;
+      state.readingProtected = true;
     } else {
       backgroundLogs = undefined;
+      state.readingProtected = false;
+      state.pendingLogs = 0;
       state.logs = logs;
     }
   }
@@ -531,7 +546,7 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
     if (fresh.length === 0) return;
     state.total += fresh.length;
     const combined = [...liveLogs, ...fresh];
-    updateWindow(combined.slice(-LOG_WINDOW_SIZE), true);
+    updateWindow(combined.slice(-LOG_WINDOW_SIZE), true, fresh.length);
     if (combined.length > LOG_WINDOW_SIZE) state.serverHasMore = true;
   }
 
@@ -569,7 +584,7 @@ export function createWorkbench(options: WorkbenchOptions = {}) {
       );
       removedRows = retained.length < liveLogs.length;
       if (removedRows) updateWindow(retained, true);
-      if (!keepReadingWindow()) clearEvictedSelection();
+      if (!state.readingProtected) clearEvictedSelection();
     }
     state.sessions = state.sessions.filter(
       (item) => item.lastSeen > update.expiresBefore,

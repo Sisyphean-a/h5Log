@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import type { StoredLog } from "@h5-log/sdk";
 import LogList from "../src/web/components/LogList.vue";
@@ -41,7 +41,6 @@ it("选中网络日志时标记同一次请求的可见记录", async () => {
   });
   await flushPromises();
 
-  expect(wrapper.findAll(".log-level, .level-dot")).toHaveLength(0);
   expect(wrapper.find(".log-source").attributes("title")).toBe("接口 · 信息");
   expect(wrapper.find('[data-log-id="2"]').classes()).toContain("related");
   expect(wrapper.find('[data-log-id="3"]').classes()).not.toContain("related");
@@ -148,6 +147,99 @@ it("页面边界不跨设备或采集比较，首次上报只显示已有提示"
   expect(wrapper.findAll(".reporting-marker").map((item) => item.attributes("data-reporting-log-id")))
     .toEqual(["1", "2", "4", "9"]);
   wrapper.unmount();
+});
+
+it("仅挂载视窗附近日志，滚动不会重建采集边界，原始正文仍可选中和复制", async () => {
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  Object.defineProperty(viewport, "clientHeight", { value: 320 });
+  const logs = Array.from({ length: 2000 }, (_, index) => ({
+    ...httpLog(index + 1, `request-${index}`, "request"),
+    source: "console" as const,
+    sessionId: index >= 999 ? "session-b" : "session-a",
+    pageUrl: index >= 1000 ? "https://h5.test/detail" : "https://h5.test/home",
+    args: [`完整正文-${index + 1}-${"x".repeat(1000)}`],
+  }));
+  const wrapper = mount(LogList, { attachTo: viewport, props: { logs, selectedId: undefined, scrollElement: viewport } });
+  try {
+    await flushPromises();
+    expect(wrapper.findAll(".log-row").length).toBeLessThan(40);
+    expect(wrapper.get(".log-row").attributes("aria-setsize")).toBe("2000");
+    viewport.scrollTop = 40000;
+    viewport.dispatchEvent(new Event("scroll"));
+    await flushPromises();
+    expect(wrapper.findAll(".reporting-label").map((label) => label.text())).toEqual(["重新开始上报"]);
+    expect(wrapper.get('[data-log-id="1000"]').classes()).toContain("page-end");
+    viewport.scrollTop = Number.parseFloat((wrapper.element as HTMLElement).style.height) - 320;
+    viewport.dispatchEvent(new Event("scroll"));
+    await flushPromises();
+    expect(wrapper.findAll(".log-row").length).toBeLessThan(40);
+    expect(wrapper.find('[data-log-id="1"]').exists()).toBe(false);
+    expect(wrapper.findAll(".reporting-marker")).toHaveLength(0);
+    const last = wrapper.get('[data-log-id="2000"]');
+    await last.trigger("click");
+    await last.trigger("contextmenu");
+    expect(wrapper.emitted("select")?.at(-1)).toEqual([2000]);
+    expect((wrapper.emitted("contextmenu")?.at(-1)?.[0] as StoredLog).args).toEqual(logs[1999]!.args);
+  } finally {
+    wrapper.unmount();
+    viewport.remove();
+  }
+});
+
+it("跨出渲染窗口的淘汰仍能恢复阅读锚点，焦点行被回收时保留列表焦点", async () => {
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  Object.defineProperty(viewport, "clientHeight", { value: 320 });
+  const logs = Array.from({ length: 2000 }, (_, index) => httpLog(index + 1, `request-${index}`, "request"));
+  const wrapper = mount(LogList, { attachTo: viewport, props: { logs, selectedId: 1, scrollElement: viewport } });
+  try {
+    await flushPromises();
+    (wrapper.get('[data-log-id="1"]').element as HTMLElement).focus();
+    viewport.scrollTop = 40000;
+    viewport.dispatchEvent(new Event("scroll"));
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.element);
+    const anchor = wrapper.vm.getReadingAnchor();
+    expect(anchor).toBeDefined();
+    await wrapper.setProps({ logs: [...logs.slice(50), ...Array.from({ length: 50 }, (_, index) => httpLog(2001 + index, `new-${index}`, "request"))] });
+    wrapper.vm.restoreReadingAnchor(anchor!);
+    await flushPromises();
+    expect(wrapper.vm.getReadingAnchor()).toEqual(anchor);
+    expect(viewport.scrollTop).toBe(38000);
+    expect(wrapper.find(`[data-log-id="${anchor!.id}"]`).exists()).toBe(true);
+  } finally {
+    wrapper.unmount();
+    viewport.remove();
+  }
+});
+
+it("Tab 可以进入尚未挂载的下一条日志，关联线仍连接窗口外的同次请求", async () => {
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  Object.defineProperty(viewport, "clientHeight", { value: 320 });
+  const logs = Array.from({ length: 2000 }, (_, index) => httpLog(index + 1, index === 0 || index === 1999 ? "shared" : `request-${index}`, index === 1999 ? "response" : "request"));
+  const wrapper = mount(LogList, { attachTo: viewport, props: { logs, selectedId: 1, scrollElement: viewport } });
+  try {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 40, left: 20, right: 800, width: 780, height: 40, x: 20, y: 0, toJSON() {} });
+    await flushPromises();
+    const rows = wrapper.findAll(".log-row");
+    const last = rows.at(-1)!;
+    const nextId = Number(last.attributes("data-log-id")) + 1;
+    await last.trigger("keydown", { key: "Tab" });
+    await flushPromises();
+    expect((document.activeElement as HTMLElement).dataset.logId).toBe(String(nextId));
+    viewport.scrollTop = Number.parseFloat((wrapper.element as HTMLElement).style.height) - 320;
+    viewport.dispatchEvent(new Event("scroll"));
+    await flushPromises();
+    expect(wrapper.get('[data-log-id="2000"]').classes()).toContain("related");
+    expect(wrapper.find('[data-log-id="1"]').exists()).toBe(false);
+    expect(wrapper.findAll(".log-links path")).toHaveLength(1);
+  } finally {
+    vi.restoreAllMocks();
+    wrapper.unmount();
+    viewport.remove();
+  }
 });
 
 it("选中普通日志时不显示关联线", () => {
