@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { JsonValue, StoredLog } from "@h5-log/sdk";
-import { defaultLogCopy, logCopyActions } from "../src/web/log-copy.js";
+import { copiedTimestamp, defaultLogCopy, logCopyActions } from "../src/web/log-copy.js";
 
 function log(source: StoredLog["source"], ...args: JsonValue[]): StoredLog {
   return {
@@ -9,6 +9,32 @@ function log(source: StoredLog["source"], ...args: JsonValue[]): StoredLog {
     timestamp: 1, receivedAt: 1, clientKey: "a", level: "info", source, args,
   };
 }
+
+it("时间戳预览兼容秒和毫秒，保留毫秒精度与对应日期的本地时区", () => {
+  const seconds = copiedTimestamp("1796377643", { field: "createdTime" })!;
+  const milliseconds = copiedTimestamp("1796377643000", { field: "createdTime" })!;
+  expect(seconds).toEqual(milliseconds);
+  expect(seconds.suspected).toBe(false);
+  for (const value of ["1796377643000", "1796377643123"]) {
+    const preview = copiedTimestamp(value, { field: "createdTime" })!;
+    // Rule: 用带偏移的标准日期反解，独立校验转换结果，不依赖测试机器的时区。
+    const iso = preview.text.replace(" ", "T").replace(" UTC", "");
+    expect(Date.parse(iso)).toBe(Number(value));
+  }
+});
+
+it("不明确的字段只提示疑似时间，整段复制与非时间形状不参与识别", () => {
+  for (const field of ["createdTime", "expirationTime", "issued_at", "updatedAt", "timestamp", "event_date"]) {
+    expect(copiedTimestamp("1796377643000", { field })?.suspected).toBe(false);
+  }
+  for (const field of [undefined, "id", "candidate", "updateId"]) {
+    expect(copiedTimestamp("1796377643000", field === undefined ? {} : { field })?.suspected).toBe(true);
+  }
+  expect(copiedTimestamp("1796377643000")).toBeUndefined();
+  for (const value of ["0", "18333221111", "1796377643000000", "1796377643.5", "1.796377643e9", "1234567890123x", "9999999999999", "{\"time\":1796377643000}"]) {
+    expect(copiedTimestamp(value, { field: "createdTime" })).toBeUndefined();
+  }
+});
 
 it("普通复制保留完整正文、对象和附加输出，而不是列表摘要或元信息", () => {
   const text = "长日志".repeat(500);

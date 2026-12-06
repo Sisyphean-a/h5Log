@@ -1,5 +1,23 @@
 import type { JsonValue, StoredLog } from "@h5-log/sdk";
-import { httpPayload, jsonText } from "./format.js";
+import { formatDateTime, httpPayload, jsonText } from "./format.js";
+
+export type CopyValueContext = { field?: string };
+export type CopiedTimestamp = { text: string; suspected: boolean };
+
+/** Rule: 只解释单值复制；无明确时间字段时保留“疑似”，避免把业务编号当成确定时间。 */
+export function copiedTimestamp(text: string, context?: CopyValueContext): CopiedTimestamp | undefined {
+  if (!context || !/^(?:[1-9]\d{9}|[1-9]\d{12})$/.test(text)) return;
+  const value = Number(text) * (text.length === 10 ? 1000 : 1);
+  // Rule: 数字形状不足以识别时间，辅助预览仅接受 2000–2099 年的日期。
+  if (value < Date.UTC(2000, 0, 1) || value >= Date.UTC(2100, 0, 1)) return;
+  const offset = -new Date(value).getTimezoneOffset();
+  const zone = `UTC${offset >= 0 ? "+" : "-"}${String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0")}:${String(Math.abs(offset) % 60).padStart(2, "0")}`;
+  const field = (context.field ?? "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  return {
+    text: `${formatDateTime(value)} ${zone}`,
+    suspected: !/(?:^|[_-])(?:time|timestamp|date|datetime|at)(?:$|[_-])/.test(field),
+  };
+}
 
 export type LogCopyAction = {
   key: string;

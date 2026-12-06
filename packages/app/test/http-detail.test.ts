@@ -123,7 +123,7 @@ it("大 JSON 的字符数不会让少量字段失去单值复制，普通文本�
   const wrapper = mount(HttpDetail, { props: { payload: { phase: "response", body } } });
   try {
     await wrapper.get(".tok-string.detail-copy-value").trigger("click");
-    expect(wrapper.emitted("copy")?.[0]).toEqual([body.text, "响应正文值"]);
+    expect(wrapper.emitted("copy")?.[0]).toEqual([body.text, "响应正文值", { field: "text" }]);
     await wrapper.setProps({ payload: { phase: "response", body: "普通文本：42" } });
     expect(wrapper.find(".detail-copy-value").exists()).toBe(false);
   } finally {

@@ -1017,6 +1017,75 @@ it.each(["request", "response"])("右键 %s 只显示对应接口菜单并复制
   }
 });
 
+it.each([1796377643000, "1796377643"])("复制时间戳 %s 先保留原值，提示的时间可另行复制且失败不伪报成功", async (createdTime) => {
+  const entry: StoredLog = {
+    ...log(1, ""), source: "http",
+    args: [{ phase: "response", body: { nested: { createdTime }, id: 1796377643000, ok: true } }],
+  };
+  const { wrapper, writeText } = await mountCopyScenario([entry]);
+  try {
+    await wrapper.get(".log-row").trigger("click");
+    await flushPromises();
+    const value = wrapper.findAll(".detail-copy-value").find((button) => button.text() === JSON.stringify(createdTime))!;
+    await value.trigger("click");
+    await flushPromises();
+    expect(writeText).toHaveBeenLastCalledWith(String(createdTime));
+    const timeText = wrapper.get(".toast-time").text();
+    expect(timeText).toMatch(/^本地时间：.*\.000 UTC[+-]\d{2}:\d{2}$/);
+    const converted = timeText.slice("本地时间：".length);
+    expect(Date.parse(converted.replace(" ", "T").replace(" UTC", ""))).toBe(1796377643000);
+    await wrapper.get(".toast-copy-time").trigger("click");
+    await flushPromises();
+    expect(writeText).toHaveBeenLastCalledWith(converted);
+    expect(wrapper.get(".toast").text()).toBe(`已复制时间：${converted}`);
+    expect(wrapper.find(".toast-time").exists()).toBe(false);
+
+    await wrapper.findAll(".tok-number").at(-1)!.trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".toast-time").text()).toContain("疑似时间（本地）");
+    await wrapper.findAll(".tok-key").find((button) => button.text() === '"createdTime"')!.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".toast-copy-time").exists()).toBe(false);
+
+    writeText.mockRejectedValueOnce(new Error("权限被拒绝"));
+    await value.trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".toast").text()).toBe("复制失败：权限被拒绝");
+    expect(wrapper.find(".toast-copy-time").exists()).toBe(false);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it("时间提示悬停或键盘聚焦时保持可操作，离开后自动消失", async () => {
+  const entry: StoredLog = {
+    ...log(1, ""), source: "http", args: [{ phase: "response", body: { createdTime: 1796377643000 } }],
+  };
+  const { wrapper } = await mountCopyScenario([entry]);
+  try {
+    await wrapper.get(".log-row").trigger("click");
+    await flushPromises();
+    vi.useFakeTimers();
+    await wrapper.get(".tok-number").trigger("click");
+    await vi.advanceTimersByTimeAsync(0);
+    await wrapper.get(".toast").trigger("mouseenter");
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(wrapper.find(".toast-copy-time").exists()).toBe(true);
+    const button = wrapper.get<HTMLButtonElement>(".toast-copy-time").element;
+    button.focus();
+    await wrapper.get(".toast").trigger("mouseleave");
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(document.activeElement).toBe(button);
+    expect(wrapper.find(".toast-copy-time").exists()).toBe(true);
+    button.blur();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(wrapper.find(".toast").exists()).toBe(false);
+  } finally {
+    wrapper.unmount();
+    vi.useRealTimers();
+  }
+});
+
 it("详情标题和单个 JSON 键通过同一剪贴板通路复制，并显示正确的类型", async () => {
   const entry: StoredLog = {
     ...log(1, ""), source: "http",

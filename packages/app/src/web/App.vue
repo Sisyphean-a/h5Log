@@ -18,7 +18,7 @@ import { createLocalHistory } from "./history.js";
 import { createReadingPreferences } from "./reading-preferences.js";
 import { isAccessKey, readAccessKey } from "./access.js";
 import { clientLabel, relativeTime } from "./format.js";
-import { defaultLogCopy, logCopyActions, type LogCopyAction } from "./log-copy.js";
+import { copiedTimestamp, defaultLogCopy, logCopyActions, type CopiedTimestamp, type CopyValueContext, type LogCopyAction } from "./log-copy.js";
 import AccessGate from "./components/AccessGate.vue";
 import LogList from "./components/LogList.vue";
 import LogDetailPanel from "./components/LogDetailPanel.vue";
@@ -26,7 +26,7 @@ import StatusDialog from "./components/StatusDialog.vue";
 
 const history = createLocalHistory({
   onError: (message) => {
-    toast.value = message;
+    showToast(message);
   },
 });
 const initialRoute = parseLogRoute(window.location.pathname);
@@ -127,6 +127,10 @@ const detailWidth = computed(() => Math.min(maxDetailWidth.value, Math.max(
 )));
 let resizeStart: { pointerId: number; x: number; width: number } | undefined;
 const toast = ref("");
+const toastTimestamp = ref<CopiedTimestamp>();
+const toastEl = ref<HTMLElement>();
+let toastHovered = false;
+let copyVersion = 0;
 const statusOpen = ref(false);
 const contextMenu = ref<{
   id: number;
@@ -277,12 +281,24 @@ function showAllClients(): void {
   persistHiddenBefore();
 }
 
-function showToast(message: string): void {
+function resumeToast(event?: FocusEvent): void {
   clearTimeout(toastTimer);
-  toast.value = message;
+  const focus = event ? event.relatedTarget : document.activeElement;
+  if (toastHovered || focus instanceof Node && toastEl.value?.contains(focus)) return;
   toastTimer = setTimeout(() => {
     toast.value = "";
+    toastTimestamp.value = undefined;
   }, 5000);
+}
+
+function pauseToast(): void {
+  clearTimeout(toastTimer);
+}
+
+function showToast(message: string, timestamp?: CopiedTimestamp): void {
+  toast.value = message;
+  toastTimestamp.value = timestamp;
+  resumeToast();
 }
 
 function onSearchInput(value: string): void {
@@ -388,13 +404,18 @@ watch(
   },
 );
 
-async function copyText(text: string, label: string): Promise<void> {
+async function copyText(text: string, label: string, context?: CopyValueContext): Promise<void> {
+  const version = ++copyVersion;
   try {
     await navigator.clipboard.writeText(text);
+    if (version !== copyVersion) return;
     const preview = text.replace(/\s+/g, " ").trim();
-    showToast(`已复制${label}：${preview.length > 80 ? `${preview.slice(0, 80)}…` : preview || "（空文本）"}`);
+    showToast(
+      `已复制${label}：${preview.length > 80 ? `${preview.slice(0, 80)}…` : preview || "（空文本）"}`,
+      copiedTimestamp(text, context),
+    );
   } catch (error) {
-    showToast(`复制失败：${error instanceof Error ? error.message : String(error)}`);
+    if (version === copyVersion) showToast(`复制失败：${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -558,6 +579,7 @@ onMounted(() => {
   document.addEventListener("visibilitychange", onVisibility);
 });
 onBeforeUnmount(() => {
+  copyVersion += 1;
   preferences.dispose();
   stopResize();
   window.removeEventListener("resize", updateBodyWidth);
@@ -843,7 +865,28 @@ onBeforeUnmount(() => {
         @update:show="(show: boolean) => { if (!show) closeContextMenu(); }"
       />
 
-      <div v-if="toast" class="toast">{{ toast }}</div>
+      <div
+        v-if="toast"
+        ref="toastEl"
+        class="toast"
+        @mouseenter="toastHovered = true; pauseToast()"
+        @mouseleave="toastHovered = false; resumeToast()"
+        @focusin="pauseToast"
+        @focusout="resumeToast"
+      >
+        <div role="status" aria-live="polite" aria-atomic="true">
+          <div>{{ toast }}</div>
+          <div v-if="toastTimestamp" class="toast-time">
+            <span>{{ toastTimestamp.suspected ? '疑似时间（本地）' : '本地时间' }}：{{ toastTimestamp.text }}</span>
+          </div>
+        </div>
+        <button
+          v-if="toastTimestamp"
+          type="button"
+          class="toast-copy-time"
+          @click="copyText(toastTimestamp.text, '时间')"
+        >复制时间</button>
+      </div>
 
       <StatusDialog
         v-model:show="statusOpen"

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { JsonValue } from "@h5-log/sdk";
-import { logValueCopyText } from "../log-copy.js";
+import { logValueCopyText, type CopyValueContext } from "../log-copy.js";
 import JsonBlock from "./JsonBlock.vue";
 
 const props = defineProps<{ payload: Record<string, JsonValue> }>();
-const emit = defineEmits<{ copy: [text: string, label: string] }>();
+const emit = defineEmits<{ copy: [text: string, label: string, context?: CopyValueContext] }>();
 const has = (key: string): boolean => Object.hasOwn(props.payload, key);
 // Rule: 收发阶段由详情标题显示；状态和耗时仅保留在列表与原始数据中。
 const knownKeys = new Set(["phase", "method", "url", "status", "durationMs", "requestId", "params", "headers", "body", "error"]);
@@ -110,7 +110,7 @@ function inlineValue(value: unknown): string {
               type="button"
               class="detail-copy-value"
               :title="'复制' + section.label + '值'"
-              @click="emit('copy', logValueCopyText(value), section.label + '值')"
+              @click="emit('copy', logValueCopyText(value), section.label + '值', { field: key })"
             >{{ inlineValue(value) }}</button></dd>
           </template>
         </dl>
@@ -120,14 +120,14 @@ function inlineValue(value: unknown): string {
         v-else-if="section.key === 'body'"
         :value="bodyDisplay.value"
         :copy-label="bodyDisplay.json ? section.label : undefined"
-        @copy="(text, label) => emit('copy', text, label)"
+        @copy="(text, label, context) => emit('copy', text, label, context)"
       />
       <p v-else-if="payload[section.key] === ''" class="http-empty">""</p>
       <JsonBlock
         v-else
         :value="payload[section.key]"
         :copy-label="section.key === 'headers' && Array.isArray(payload.headers) ? section.label : undefined"
-        @copy="(text, label) => emit('copy', text, label)"
+        @copy="(text, label, context) => emit('copy', text, label, context)"
       />
     </section>
 
